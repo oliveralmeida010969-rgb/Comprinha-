@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Corre e Compra!</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: #1c1024;
+    font-family: 'Courier New', monospace;
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden;
+  }
+  #gameWrap {
+    position: relative;
+    width: 420px;
+    max-width: 96vw;
+  }
+  #hud {
+    display: flex; justify-content: space-between; align-items: center;
+    background: #ff8c3a;
+    color: #1c1024;
+    padding: 6px 10px;
+    font-weight: bold;
+    font-size: 13px;
+    border: 3px solid #1c1024;
+    border-bottom: none;
+  }
+  #listBar {
+    display: flex;
+    gap: 6px;
+    background: #2a1a3a;
+    border: 3px solid #1c1024;
+    border-top: none;
+    border-bottom: none;
+    padding: 8px;
+    overflow-x: auto;
+    min-height: 44px;
+    align-items: center;
+  }
+  .listItem {
+    font-size: 22px;
+    padding: 4px 6px;
+    border-radius: 4px;
+    background: #3a2347;
+    filter: grayscale(0%);
+    transition: transform 0.15s, opacity 0.2s;
+    position: relative;
+    flex-shrink: 0;
+  }
+  .listItem.done {
+    opacity: 0.25;
+    filter: grayscale(100%);
+  }
+  .listItem.current {
+    background: #ffcf3a;
+    box-shadow: 0 0 10px rgba(255,207,58,0.8);
+    transform: scale(1.15);
+  }
+  canvas {
+    display: block;
+    background: linear-gradient(#dfe9f5 0%, #dfe9f5 60%, #b8cf9a 60%, #b8cf9a 100%);
+    image-rendering: pixelated;
+    border: 3px solid #1c1024;
+    width: 100%;
+    height: auto;
+    touch-action: none;
+  }
+  #footer {
+    background: #ff8c3a;
+    border: 3px solid #1c1024;
+    border-top: none;
+    padding: 6px 10px;
+    font-size: 11px;
+    color: #1c1024;
+    text-align: center;
+  }
+  #overlay {
+    position: absolute;
+    top: 0; left: 0; right: 0; bottom: 0;
+    background: rgba(10,6,18,0.92);
+    color: #ffcf3a;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center;
+    padding: 20px;
+    z-index: 10;
+  }
+  #overlay h1 { font-size: 22px; margin: 0 0 10px; text-shadow: 2px 2px 0 #ff8c3a; }
+  #overlay p { font-size: 13px; line-height: 1.6; margin: 4px 0; color: #f0e6d2; }
+  #overlay button {
+    margin-top: 16px;
+    background: #ff8c3a;
+    color: #1c1024;
+    border: 3px solid #ffcf3a;
+    font-family: 'Courier New', monospace;
+    font-weight: bold;
+    font-size: 14px;
+    padding: 10px 22px;
+    cursor: pointer;
+  }
+  #overlay button:hover { background: #ffcf3a; }
+  #hidden { display: none; }
+</style>
+</head>
+<body>
+<div id="gameWrap">
+  <div id="hud">
+    <span id="scoreDisp">PONTOS: 0</span>
+    <span id="livesDisp">❤❤❤</span>
+    <span id="levelDisp">NÍVEL 1</span>
+  </div>
+  <div id="listBar"></div>
+  <canvas id="c" width="420" height="480"></canvas>
+  <div id="footer">Clique/toque no item certo da lista amarela • erre e perde vida</div>
+
+  <div id="overlay">
+    <h1>🛒 CORRE E COMPRA!</h1>
+    <p>Uma lista de compras aparece no topo.<br>Pegue os itens que caem NA ORDEM da lista.</p>
+    <p>Item errado ou deixar passar o item certo = perde vida ❤</p>
+    <p>Complete a lista antes de perder todas as vidas!</p>
+    <button id="startBtn">COMEÇAR</button>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+const scoreDisp = document.getElementById('scoreDisp');
+const livesDisp = document.getElementById('livesDisp');
+const levelDisp = document.getElementById('levelDisp');
+const listBar = document.getElementById('listBar');
+const overlay = document.getElementById('overlay');
+const startBtn = document.getElementById('startBtn');
+
+// ---------- Item pool ----------
+const ALL_ITEMS = ['🍎','🍌','🥕','🍞','🥛','🧀','🍇','🍕','🥚','🍪','🍫','🥦','🍅','🍓','🥔','🍊','🍉','🥨','🍩','🥫'];
+
+let state = {
+  running: false,
+  score: 0,
+  lives: 3,
+  level: 1,
+  list: [],       // full shopping list for this level
+  currentIdx: 0,  // index of the item currently needed
+  falling: [],    // items falling on screen
+  lastSpawn: 0,
+  spawnInterval: 1400,
+  fallSpeedBase: 1.4,
+  lanes: 5,
+  laneWidth: W / 5,
+};
+
+function pickShoppingList(n) {
+  const pool = [...ALL_ITEMS];
+  const list = [];
+  for (let i = 0; i < n; i++) {
+    const idx = Math.floor(Math.random() * pool.length);
+    list.push(pool.splice(idx, 1)[0]);
+  }
+  return list;
+}
+
+function startLevel(level) {
+  state.level = level;
+  state.list = pickShoppingList(Math.min(4 + level, 9));
+  state.currentIdx = 0;
+  state.falling = [];
+  state.lastSpawn = 0;
+  state.spawnInterval = Math.max(650, 1400 - level * 90);
+  state.fallSpeedBase = 1.4 + level * 0.25;
+  renderList();
+  levelDisp.textContent = 'NÍVEL ' + level;
+}
+
+function renderList() {
+  listBar.innerHTML = '';
+  state.list.forEach((item, i) => {
+    const el = document.createElement('div');
+    el.className = 'listItem' + (i < state.currentIdx ? ' done' : '') + (i === state.currentIdx ? ' current' : '');
+    el.textContent = item;
+    listBar.appendChild(el);
+  });
+}
+
+function updateHUD() {
+  scoreDisp.textContent = 'PONTOS: ' + state.score;
+  livesDisp.textContent = '❤'.repeat(Math.max(0, state.lives)) + '🖤'.repeat(Math.max(0, 3 - state.lives));
+}
+
+function spawnItem() {
+  const lane = Math.floor(Math.random() * state.lanes);
+  const x = lane * state.laneWidth + state.laneWidth / 2;
+  // higher chance to spawn the currently needed item so game is playable
+  let symbol;
+  const needed = state.list[state.currentIdx];
+  if (needed && Math.random() < 0.45) {
+    symbol = needed;
+  } else {
+    symbol = ALL_ITEMS[Math.floor(Math.random() * ALL_ITEMS.length)];
+  }
+  state.falling.push({
+    x, y: -20,
+    symbol,
+    speed: state.fallSpeedBase + Math.random() * 0.6,
+    r: 24,
+    hit: false
+  });
+}
+
+function loseLife() {
+  state.lives--;
+  updateHUD();
+  if (state.lives <= 0) {
+    gameOver(false);
+  }
+}
+
+function correctCatch() {
+  state.score += 10 * state.level;
+  state.currentIdx++;
+  updateHUD();
+  renderList();
+  if (state.currentIdx >= state.list.length) {
+    // level complete
+    state.score += 50;
+    updateHUD();
+    setTimeout(() => {
+      if (state.running) startLevel(state.level + 1);
+    }, 700);
+  }
+}
+
+function gameOver(won) {
+  state.running = false;
+  overlay.style.display = 'flex';
+  overlay.innerHTML = `
+    <h1>${won ? '🎉 VOCÊ VENCEU!' : '💀 FIM DE JOGO'}</h1>
+    <p>Pontuação final: <b>${state.score}</b></p>
+    <p>Nível alcançado: <b>${state.level}</b></p>
+    <button id="startBtn2">JOGAR DE NOVO</button>
+  `;
+  document.getElementById('startBtn2').addEventListener('click', () => {
+    overlay.style.display = 'none';
+    resetGame();
+  });
+}
+
+function resetGame() {
+  state.score = 0;
+  state.lives = 3;
+  state.running = true;
+  updateHUD();
+  startLevel(1);
+  lastFrameTime = null;
+  requestAnimationFrame(loop);
+}
+
+// ---------- Input handling ----------
+function getCanvasPos(evt) {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = W / rect.width;
+  const scaleY = H / rect.height;
+  let clientX, clientY;
+  if (evt.touches && evt.touches.length) {
+    clientX = evt.touches[0].clientX;
+    clientY = evt.touches[0].clientY;
+  } else {
+    clientX = evt.clientX;
+    clientY = evt.clientY;
+  }
+  return {
+    x: (clientX - rect.left) * scaleX,
+    y: (clientY - rect.top) * scaleY
+  };
+}
+
+function handleTap(evt) {
+  if (!state.running) return;
+  evt.preventDefault();
+  const pos = getCanvasPos(evt);
+  const needed = state.list[state.currentIdx];
+
+  // find closest unhit falling item within tap radius
+  let best = null, bestDist = Infinity;
+  state.falling.forEach(item => {
+    if (item.hit) return;
+    const d = Math.hypot(item.x - pos.x, item.y - pos.y);
+    if (d < item.r + 14 && d < bestDist) {
+      best = item; bestDist = d;
+    }
+  });
+
+  if (best) {
+    best.hit = true;
+    best.hitTime = performance.now();
+    if (best.symbol === needed) {
+      best.result = 'ok';
+      correctCatch();
+    } else {
+      best.result = 'bad';
+      loseLife();
+    }
+  }
+}
+
+canvas.addEventListener('mousedown', handleTap);
+canvas.addEventListener('touchstart', handleTap, { passive: false });
+
+// ---------- Drawing ----------
+function drawShelfBackground() {
+  // simple pixelated aisle backdrop already via CSS gradient; add shelf lines
+  ctx.strokeStyle = 'rgba(0,0,0,0.08)';
+  ctx.lineWidth = 2;
+  for (let laneI = 1; laneI < state.lanes; laneI++) {
+    const x = laneI * state.laneWidth;
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, H);
+    ctx.stroke();
+  }
+}
+
+function drawItem(item) {
+  ctx.save();
+  ctx.translate(item.x, item.y);
+  if (item.hit) {
+    const dt = (performance.now() - item.hitTime) / 300;
+    ctx.globalAlpha = Math.max(0, 1 - dt);
+    ctx.scale(1 + dt * 0.8, 1 + dt * 0.8);
+  }
+  // basket circle background
+  ctx.fillStyle = item.hit
+    ? (item.result === 'ok' ? 'rgba(120,220,120,0.9)' : 'rgba(220,80,80,0.9)')
+    : 'rgba(255,255,255,0.85)';
+  ctx.beginPath();
+  ctx.arc(0, 0, item.r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#1c1024';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.font = '26px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(item.symbol, 0, 2);
+  ctx.restore();
+}
+
+function drawBasket() {
+  // static basket icon at bottom center as flavor
+  ctx.font = '20px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(0,0,0,0.15)';
+  ctx.fillText('🧺', W / 2, H - 10);
+}
+
+// ---------- Game loop ----------
+let lastFrameTime = null;
+
+function loop(t) {
+  if (!state.running) return;
+  if (!lastFrameTime) lastFrameTime = t;
+  const dt = t - lastFrameTime;
+  lastFrameTime = t;
+
+  state.lastSpawn += dt;
+  if (state.lastSpawn > state.spawnInterval) {
+    state.lastSpawn = 0;
+    spawnItem();
+  }
+
+  ctx.clearRect(0, 0, W, H);
+  drawShelfBackground();
+
+  const needed = state.list[state.currentIdx];
+
+  state.falling.forEach(item => {
+    if (!item.hit) {
+      item.y += item.speed * (dt / 16.67);
+      if (item.y > H + 30) {
+        item.hit = true;
+        item.hitTime = performance.now();
+        if (item.symbol === needed) {
+          item.result = 'bad';
+          loseLife();
+        } else {
+          item.result = 'missedok';
+        }
+      }
+    }
+    drawItem(item);
+  });
+
+  // cleanup old hit items
+  state.falling = state.falling.filter(item => {
+    if (!item.hit) return true;
+    return (performance.now() - item.hitTime) < 350;
+  });
+
+  drawBasket();
+
+  requestAnimationFrame(loop);
+}
+
+startBtn.addEventListener('click', () => {
+  overlay.style.display = 'none';
+  resetGame();
+});
+
+updateHUD();
+</script>
+</body>
+</html>
